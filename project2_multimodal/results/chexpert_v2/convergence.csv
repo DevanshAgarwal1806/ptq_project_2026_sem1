@@ -1,0 +1,8 @@
+Model,epochs run,best epoch,early stop,val AUC @ epoch 4,best val AUC,val change over last 2 epochs,"test AUC (Phase 1, 4 ep)",test AUC (now),change
+Image only,6,4,yes,0.8027,0.8027,-0.0006,0.802,0.8027,0.0007
+Tabular only,7,5,yes,0.5773,0.5802,-0.0007,0.5716,0.5696,-0.002
+Fusion: concat,5,3,yes,0.8014,0.8015,-0.0009,0.8019,0.7996,-0.0023
+Fusion: add,6,4,yes,0.8036,0.8036,-0.0007,0.8019,0.8019,0.0
+Fusion: uncertainty gate,6,4,yes,0.8038,0.8038,-0.001,,0.8022,
+Fusion: GMU,6,4,yes,0.8023,0.8023,-0.0006,,0.8018,
+Fusion: FiLM,6,4,yes,0.8044,0.8044,-0.0012,,0.8027,

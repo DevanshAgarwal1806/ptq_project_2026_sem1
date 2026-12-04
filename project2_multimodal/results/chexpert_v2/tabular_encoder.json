@@ -1,0 +1,29 @@
+{
+ "age_mean": 60.6299819947985,
+ "age_std": 17.769519110863975,
+ "sexes": [
+  "female",
+  "male"
+ ],
+ "views": [
+  "AP",
+  "LL",
+  "PA",
+  "RL"
+ ],
+ "use_frontal_flag": false,
+ "dropped_columns": [
+  "age_missing",
+  "sex_missing",
+  "view_LL",
+  "view_RL",
+  "view_missing"
+ ],
+ "columns": [
+  "age_z",
+  "sex_female",
+  "sex_male",
+  "view_AP",
+  "view_PA"
+ ]
+}

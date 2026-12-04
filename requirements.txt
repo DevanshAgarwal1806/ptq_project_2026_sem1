@@ -1,0 +1,18 @@
+# Python packages used by the notebooks (Kaggle has most of them pre-installed).
+#   conda create -n ptq python=3.12 -y
+#   conda activate ptq
+#   pip install -r requirements.txt
+torch>=2.4
+torchvision>=0.19
+timm>=1.0
+segmentation-models-pytorch>=0.3   # Project 1 (MobileNetV3-UNet)
+numpy>=1.26
+pandas>=2.2
+scipy>=1.11
+scikit-learn>=1.4
+pillow>=10.0
+matplotlib>=3.8
+tqdm>=4.66
+onnx>=1.16
+onnxruntime>=1.18                  # results were produced with 1.31 (Project 1) and 1.32 (Project 2)
+onnxscript>=0.1

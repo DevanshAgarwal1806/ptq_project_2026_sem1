@@ -1,0 +1,9 @@
+variant,method,reduce_range,percentile,calib_images,calib_dice,eval_dice,dice_std,ece,ece_top,entropy_bits,nll,size_mb,calib_time_s
+minmax,MinMax,False,None,389,0.8336,0.8294,0.1915,0.0414,0.0252,0.3634,0.2149,3.71,49.5
+pct99.9,Percentile,False,99.9,389,0.8657,0.8695,0.1489,0.0252,0.0249,0.0750,0.1485,3.71,113.8
+pct99.99,Percentile,False,99.99,389,0.8660,0.8663,0.1478,0.0280,0.0280,0.0723,0.1645,3.71,113.3
+entropy,Entropy,False,None,389,0.8672,0.8678,0.1534,0.0245,0.0245,0.0817,0.1488,3.71,388.3
+minmax_rr,MinMax,True,None,389,0.8315,0.8310,0.1948,0.0346,0.0227,0.3486,0.2017,3.71,47.9
+pct99.9_rr,Percentile,True,99.9,389,0.8679,0.8717,0.1457,0.0245,0.0242,0.0778,0.1440,3.71,113.1
+pct99.99_rr,Percentile,True,99.99,389,0.8684,0.8639,0.1480,0.0269,0.0267,0.0788,0.1564,3.71,114.1
+entropy_rr,Entropy,True,None,389,0.8681,0.8658,0.1605,0.0239,0.0240,0.0833,0.1465,3.71,394.5

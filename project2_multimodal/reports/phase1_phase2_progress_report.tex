@@ -1,0 +1,359 @@
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=1.7cm,top=1.2cm,bottom=1.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=0pt,topsep=1pt,parsep=0pt}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\newcommand{\keyresult}[1]{\par\noindent\fcolorbox{black!40}{black!6}{%
+  \parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\textbf{Key result:} #1}}\par}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}{6pt}{3pt}{\normalfont\large\bfseries}}
+\makeatother
+
+\begin{document}
+
+\section{Summary}
+The two-input (image + clinical metadata) model has been built and trained in full FP32 on
+ISIC 2019 (25,331 dermoscopy images, 8 diagnoses). The concatenation-fusion model reaches
+\textbf{accuracy 0.752, macro F1 0.570 and macro AUC-ROC 0.941} on the held-out test set,
+and is significantly better than the same network using the image alone. This is the FP32
+reference model for the quantization phase. On the validation dataset (CheXpert-small, page~2)
+the model reaches mean AUC 0.80 (0.87--0.88 on the official validation set), but the weak
+metadata (age, sex, view only) gives no gain over the image alone, also with three new gated
+fusion heads. The uncertainty-gated head is, however, the only fusion model that is unaffected
+when the metadata is corrupted (page~3).
+INT8 quantization shrinks both models from 17.7 to 4.8~MB but first cost 1.4 (CheXpert) and 3.1 (ISIC) AUC
+points (page~4). The loss has been traced to 8-bit activations in the first backbone layers; keeping 3--4 blocks
+at higher precision reduces it to 0.2--0.35 points at the same size (page~5).
+
+\section{Setup}
+\begin{itemize}
+  \item \textbf{Data:} images + metadata (age, sex, body site), 8 classes. Split 70/10/10/10
+    (train / val / calib / test), \textbf{grouped by lesion} so no lesion appears in two splits,
+    and stratified by class. The calib split is kept untouched for INT8 and conformal calibration later.
+  \item \textbf{Model:} Branch~1 = MobileNetV3-Large (ImageNet-pretrained) $\rightarrow$ 256-d;
+    Branch~2 = 2-layer MLP on 14 encoded metadata features $\rightarrow$ 256-d. Fusion by
+    concatenation or addition, then a linear classifier. Image-only and tabular-only baselines use the same branches.
+  \item \textbf{Training:} AdamW, cross-entropy, up to 30 epochs with early stopping on validation
+    macro AUC. All test numbers are computed in FP32; 95\% CIs from 1000 bootstrap resamples.
+\end{itemize}
+
+\section{Results}
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & Accuracy & Balanced acc. & Macro F1 & Macro AUC-ROC & ECE \\
+\midrule
+Image only     & 0.731 [0.713, 0.748] & 0.541 & 0.523 [0.478, 0.565] & 0.933 [0.926, 0.940] & 0.095 \\
+Tabular only   & 0.560 [0.539, 0.580] & 0.196 & 0.185 [0.174, 0.196] & 0.737 [0.704, 0.767] & 0.027 \\
+\textbf{Fusion: concat} & \textbf{0.752} [0.735, 0.769] & \textbf{0.569} & \textbf{0.570} [0.523, 0.612] & \textbf{0.941} [0.934, 0.948] & 0.084 \\
+Fusion: add    & 0.744 [0.726, 0.762] & 0.548 & 0.551 [0.505, 0.594] & 0.933 [0.920, 0.943] & 0.095 \\
+\bottomrule
+\end{tabular}
+\caption{Test set (2,471 images), metric [95\% CI]. Concat was selected on the validation split.}
+\end{table}
+\vspace{-8pt}
+\keyresult{Adding the clinical metadata helps. Concat fusion beats image-only on every metric,
+with paired 95\% CIs above zero: accuracy $+2.1$ pts [$+0.8$, $+3.4$], macro F1 $+4.7$ pts
+[$+1.4$, $+8.0$], macro AUC $+0.8$ pts [$+0.2$, $+1.3$]. Additive fusion gives no clear gain.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\linewidth]{fig_results_isic2019.png}
+\vspace{-4pt}
+\caption{Left: concat model, test confusion matrix (row-normalized). Right: validation macro AUC per epoch.}
+\end{figure}
+\vspace{-10pt}
+
+\section{Observations}
+\begin{itemize}
+  \item \textbf{Rare classes are the weak point:} recall is 0.20 for SCC, 0.32 for AK and 0.36 for DF,
+    which are only 1--3\% of the data. NV, BCC and VASC are recognised well (recall 0.78--0.90).
+  \item \textbf{The image models are overconfident} (ECE 0.08--0.09), while the tabular model is well
+    calibrated (0.03). This gives a clear calibration baseline for the uncertainty phase.
+  \item \textbf{Ready for quantization:} the two-input ONNX export reproduces the PyTorch outputs
+    (max logit difference $1.4\times10^{-5}$), so the INT8 pipeline of the first project carries over.
+  \item \textbf{A second training run did not help.} To check whether the scores could be improved, the
+    model was retrained with the full 15-epoch schedule (no early stopping) and a loss weighted towards
+    the rare classes. SCC recall rose (0.20 $\rightarrow$ 0.46), but the concat model got worse overall:
+    accuracy 0.752 $\rightarrow$ 0.740, macro AUC 0.941 $\rightarrow$ 0.934, ECE 0.084 $\rightarrow$ 0.144
+    (macro F1 0.570 vs 0.579, within noise), and its gain over image-only was no longer significant.
+    The longer training overfits, so the first run is kept as the baseline.
+\end{itemize}
+
+\newpage
+\section{Validation dataset: CheXpert-small (re-run with early stopping)}
+The same two-input model has been trained and tested on chest X-rays (CheXpert-small), as a
+second dataset of a different kind. Following the review of the first run, the models have been
+retrained with early stopping and with uninformative metadata columns removed.
+\begin{itemize}
+  \item \textbf{Data:} 191,229 frontal X-rays from 64,734 patients; the 5 standard findings
+    (atelectasis, cardiomegaly, consolidation, edema, pleural effusion), multi-label. Uncertain labels
+    have been mapped with the standard policy (positive for atelectasis and edema, negative for the rest).
+    Split 70/10/10/10 \textbf{by patient} (same split as before); the official validation set (202 images,
+    labelled by radiologists) has been kept as an extra external test.
+  \item \textbf{Metadata:} only age, sex and view (AP/PA). Encoded columns with training variance below
+    $10^{-3}$ are now dropped automatically when the encoder is fitted, so that near-constant columns do not
+    distort the BatchNorm statistics and later INT8 ranges. Five of ten columns were dropped (the three
+    missing-value flags and the lateral views LL/RL, set on at most 11 of 135k training images); five remain.
+  \item \textbf{Training:} up to 7 epochs with early stopping on validation mean AUC (patience 2), about
+    45 min per fusion model on a T4. F1 and accuracy use per-finding thresholds tuned on the validation
+    split. 95\% CIs from 1000 patient-level bootstrap resamples.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Model & Mean AUC-ROC & Macro F1 & Mean accuracy & ECE & Official valid AUC \\
+\midrule
+Image only              & 0.803 [0.798, 0.808] & 0.552 [0.545, 0.560] & 0.769 [0.765, 0.773] & 0.019 & 0.877 \\
+Tabular only            & 0.570 [0.561, 0.579] & 0.394 [0.387, 0.401] & 0.430 [0.424, 0.437] & 0.008 & 0.638 \\
+Fusion: concat          & 0.800 [0.794, 0.805] & 0.548 [0.541, 0.556] & 0.771 [0.767, 0.775] & 0.017 & 0.869 \\
+Fusion: add             & 0.802 [0.796, 0.807] & 0.552 [0.544, 0.559] & 0.762 [0.757, 0.766] & 0.020 & 0.870 \\
+Fusion: uncertainty gate & 0.802 [0.797, 0.807] & 0.551 [0.544, 0.558] & 0.770 [0.766, 0.775] & 0.020 & 0.879 \\
+Fusion: GMU             & 0.802 [0.797, 0.807] & 0.551 [0.543, 0.558] & 0.775 [0.771, 0.779] & 0.019 & 0.877 \\
+Fusion: FiLM            & 0.803 [0.797, 0.808] & 0.552 [0.545, 0.559] & 0.763 [0.758, 0.767] & 0.023 & 0.871 \\
+\bottomrule
+\end{tabular}
+\caption{CheXpert test split (18,848 images, 6,454 patients), metric [95\% CI]. The three gated heads are described on page~3.}
+\end{table}
+\vspace{-8pt}
+\keyresult{With the weak CheXpert metadata, no fusion model improves on the image-only model. The paired
+95\% CIs of the AUC and macro-F1 gains contain zero for all models, except concat, which is slightly worse
+in AUC ($-0.32$ pts [$-0.50$, $-0.13$]). The three gated heads are significantly better than concat in AUC
+($+0.22$ to $+0.31$ pts) but only match image-only. The accuracy differences ($-0.7$ to $+0.6$ pts) follow
+from the validation-tuned thresholds rather than from better ranking, since AUC and F1 are unchanged.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.86\linewidth]{fig_results_chexpert_v2.png}
+\vspace{-4pt}
+\caption{Left: test AUC per finding. Right: validation mean AUC per epoch (dotted line: end of the first 4-epoch run).}
+\end{figure}
+\vspace{-10pt}
+
+\section{Observations (CheXpert)}
+\begin{itemize}
+  \item \textbf{Longer training does not help.} With up to 7 epochs, all image-based models reach their best
+    validation AUC at epoch 3--4 and stop early at epoch 5--6. Test AUC differs from the first 4-epoch run
+    by at most 0.002, so the first run had already converged.
+  \item \textbf{The gain from fusion depends on how informative the metadata is.} Age, sex and view alone reach
+    a mean AUC of only 0.57 on CheXpert, against 0.74 for the ISIC metadata (which includes body site).
+    Fusion helps on ISIC and gives nothing on CheXpert, so the two datasets give one case with an informative
+    and one with a weak second input for the quantization study.
+  \item \textbf{The image branch performs as expected:} official validation mean AUC 0.88 (edema 0.94, pleural
+    effusion 0.93, consolidation 0.88, atelectasis 0.83, cardiomegaly 0.81). Calibration does not transfer
+    to that set (ECE 0.019 internal vs 0.12 official), owing to the label and prevalence shift
+    (e.g.\ cardiomegaly 33\% vs 13\%); this is a useful test case for the uncertainty phase.
+\end{itemize}
+
+\newpage
+\section{Uncertainty-gated fusion}
+Three fusion heads that weight the two inputs per sample have been added and trained with the same
+backbone, data and schedule as above:
+\begin{itemize}
+  \item \textbf{Uncertainty gate:} each branch has its own classifier. The binary entropies of the two branch
+    predictions are fed to a small gate network that outputs a weight $g$ per finding; the fused logit is
+    $g\,z_\mathrm{image} + (1-g)\,z_\mathrm{metadata}$. Each branch also receives its own loss (weight 0.5).
+  \item \textbf{GMU} (gated multimodal unit, Arevalo et al.\ 2017): a learned sigmoid gate mixes the two
+    256-d feature vectors.
+  \item \textbf{FiLM} (Perez et al.\ 2018): the metadata predicts a per-channel scale and shift of the image features.
+\end{itemize}
+Their accuracy is in Table~2 (no gain). To test whether they have learned when to rely on the metadata, the
+test set has been re-evaluated with the metadata \textbf{shuffled} across patients and \textbf{removed} (zeroed).
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Model & Clean AUC & AUC change, metadata shuffled & AUC change, metadata removed \\
+\midrule
+Fusion: concat           & 0.800 & $-0.12$ [$-0.18$, $-0.05$] & $-0.05$ [$-0.10$, $-0.00$] \\
+Fusion: add              & 0.802 & $-0.05$ [$-0.10$, $-0.01$] & $-0.01$ [$-0.05$, $+0.02$] \\
+\textbf{Fusion: uncertainty gate} & 0.802 & $\mathbf{+0.00}$ [$-0.01$, $+0.02$] & $\mathbf{+0.00}$ [$-0.01$, $+0.02$] \\
+Fusion: GMU              & 0.802 & $-0.10$ [$-0.15$, $-0.05$] & $-0.05$ [$-0.09$, $-0.01$] \\
+Fusion: FiLM             & 0.803 & $-0.08$ [$-0.13$, $-0.03$] & $-0.06$ [$-0.11$, $-0.02$] \\
+\bottomrule
+\end{tabular}
+\caption{Change of test mean AUC (in AUC points) when the metadata is corrupted, paired patient-level 95\% CI.}
+\end{table}
+\vspace{-8pt}
+\keyresult{The uncertainty-gated head is the only fusion model whose predictions are unaffected by corrupted
+metadata: shuffling or removing the metadata changes its test AUC by $0.00$ pts [$-0.01$, $+0.02$], while all
+other fusion models lose up to $0.12$ pts when the metadata is shuffled (significant). The head has learned to
+put only 4--18\% of its weight on the weak metadata, i.e.\ it ignores an uninformative second input instead of
+being harmed by it. The effect is small here because the metadata carries little signal.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.84\linewidth]{fig_gates_robustness.png}
+\vspace{-4pt}
+\caption{Left: weight on the metadata branch (uncertainty gate, GMU). Middle: uncertainty-gate metadata weight
+against image-branch entropy (binned). Right: change of test mean AUC with shuffled or removed metadata (95\% CI).}
+\end{figure}
+\vspace{-10pt}
+
+\section{Observations (gated fusion)}
+\begin{itemize}
+  \item \textbf{The gate learns to down-weight the metadata.} The mean metadata weight fell during training
+    (0.15 after epoch 1, 0.10 at the selected epoch 4, 0.06 at epoch 6) and is highest for consolidation (0.18),
+    the rarest finding, and lowest for pleural effusion (0.04).
+  \item \textbf{The metadata is not used as a fallback for uncertain images.} Contrary to the initial
+    hypothesis, the metadata weight decreases as the image branch becomes less certain (Spearman correlation
+    $-0.60$ to $-0.75$ for all findings). The highest metadata weight is given to confidently classified
+    images, so the gate acts mainly as a mild shrinkage of confident image logits towards the metadata branch,
+    whose output stays close to the base rate (tabular AUC 0.57).
+  \item \textbf{The robustness comes from the low weight, not from detecting corrupted inputs:} the gate weights
+    are the same with clean, shuffled and removed metadata. GMU (mean metadata weight 0.64 on the feature level)
+    and FiLM (metadata changes the image features by 54\%) mix the metadata in strongly and are therefore
+    affected by corruption.
+  \item \textbf{No calibration benefit:} ECE (0.019--0.023) and NLL (0.390) are the same as for image-only.
+    All five fusion models export to two-input ONNX (17.7--18.7 MB, max logit difference $\le 1.1\times10^{-5}$).
+\end{itemize}
+
+\newpage
+\section{INT8 post-training quantization (run 1)}
+Both two-input FP32 models have been quantized to INT8: the uncertainty-gated CheXpert model (weak metadata)
+and the ISIC 2019 concat model (informative metadata), each 17.7~MB in FP32.
+\begin{itemize}
+  \item \textbf{Method:} ONNX Runtime 1.32 static quantization (QDQ format): int8 per-channel weights, uint8
+    activations. Activation ranges have been calibrated on 512 images of the calib split with four observers
+    (MinMax, Percentile 99.9, Percentile 99.99, Entropy/KL), each with and without \texttt{reduce\_range}
+    (7-bit weights).
+  \item \textbf{Mixed precision:} INT8 image backbone with the metadata branch and fusion/gate head kept in FP32
+    (39 of 160 nodes for CheXpert, 6 for ISIC). The regions have been found from the graph itself.
+  \item \textbf{Evaluation:} the best variant has been selected on the validation split. On the test split it has
+    been compared with FP32 by paired bootstrap over patients (CheXpert) or lesions (ISIC). The FP32 ONNX model
+    reproduces the training outputs (max logit difference $1.6\times10^{-5}$). CPU: Kaggle, 4 cores, AVX2, no VNNI.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{CheXpert (gate): $\Delta$ mean AUC} & \multicolumn{3}{c}{ISIC 2019 (concat): $\Delta$ macro AUC} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Observer & Full INT8 & Full, rr & Mixed, rr & Full INT8 & Full, rr & Mixed, rr \\
+\midrule
+MinMax           & $-6.30$ & $-5.49$ & $-5.49$ & $-8.16$ & $-5.43$ & $-5.43$ \\
+Percentile 99.9  & $-2.36$ & $\mathbf{-1.38}$ & $-1.36$ & $-3.10$ & $-2.59$ & $-2.62$ \\
+Percentile 99.99 & $-2.69$ & $-1.57$ & $-1.56$ & $-4.15$ & $-4.31$ & $-4.32$ \\
+Entropy (KL)     & $-3.17$ & $-2.57$ & $-2.56$ & $-3.42$ & $\mathbf{-3.14}$ & $-3.27$ \\
+\bottomrule
+\end{tabular}
+\caption{Change of test AUC vs FP32 in AUC points (rr = \texttt{reduce\_range}). All changes are significant
+(paired 95\% CI excludes zero). Bold: variant selected on the validation split.}
+\end{table}
+\vspace{-8pt}
+\keyresult{INT8 reduces the model size from 17.7~MB to 4.8~MB (3.7$\times$), but costs significant accuracy.
+The selected models lose $1.38$ AUC pts [$-1.56$, $-1.19$] on CheXpert and $3.14$ pts [$-4.11$, $-2.16$] on ISIC,
+where accuracy drops by $7.1$ pts [$-9.1$, $-5.2$]. Keeping the metadata branch and fusion head in FP32 recovers
+nothing (all within 0.13 pts of full INT8), so the loss comes from the image backbone.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.80\linewidth]{fig_ptq_activation_ranges.png}
+\vspace{-4pt}
+\caption{Activation ranges per region (MinMax calibration). Left: range of each tensor. Right: outlier
+inflation, i.e.\ MinMax range divided by the 99.99th-percentile range.}
+\end{figure}
+\vspace{-10pt}
+
+\section{Observations (run 1)}
+\begin{itemize}
+  \item \textbf{The backbone has strong activation outliers.} Its activations span up to 259 (CheXpert) and 882
+    (ISIC), and the largest value is up to 11$\times$ the 99.99th percentile (hard-swish and squeeze-excitation
+    outputs). The metadata branch and fusion head stay below 1.6$\times$. MinMax spends most of the 256 levels on
+    these outliers and is the worst observer; Percentile and Entropy clip them and lose much less.
+  \item \textbf{\texttt{reduce\_range} helps for almost every observer.} On x86 CPUs without VNNI, the
+    uint8$\times$int8 products are summed in 16-bit pairs that can saturate; 7-bit weights avoid this.
+  \item \textbf{The gate survives INT8.} The metadata weight changes by 0.008 on average (rank correlation with FP32
+    0.97), and the INT8 gated model is still unaffected by shuffled or removed metadata ($0.00$ pts [$-0.02$, $+0.02$]).
+  \item \textbf{No speed-up on this CPU:} single-sample latency 7.8~ms (FP32) vs 8.4~ms (INT8, 1 thread). Without
+    VNNI instructions, the int8 arithmetic does not outweigh the quantize/dequantize overhead.
+\end{itemize}
+
+\newpage
+\section{Locating and recovering the INT8 loss (run 2)}
+A second run has located the loss inside the MobileNetV3 backbone, with the same calibration images, the observer
+selected in run~1 and the same evaluation.
+\begin{itemize}
+  \item \textbf{Diagnostics:} INT8 weights with 16-bit activations everywhere (does the loss come from the
+    activations or the weights?), and uint8 weights (the other common fix for CPUs without VNNI).
+  \item \textbf{Sensitivity scan:} each of the 18 backbone blocks (stem, 16 MobileNetV3 blocks, head conv)
+    has been kept in FP32 one at a time, and each operation family as a group. Score: share of the INT8
+    output-probability error removed, on 1,500 validation images.
+  \item \textbf{Recovery:} the $k$ most sensitive blocks have been kept at higher precision, either in FP32 or with
+    16-bit activations and INT8 weights. $k$ has been selected on the validation split as the fewest blocks within
+    0.5 AUC pts of FP32: 4 blocks for CheXpert (stem, B3.0, B4.0, B6.0) and 3 for ISIC (stem, B0.0, B1.0).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+ & \multicolumn{2}{c}{CheXpert (gate)} & \multicolumn{3}{c}{ISIC 2019 (concat)} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-6}
+Model & $\Delta$ mean AUC & Size MB & $\Delta$ macro AUC & $\Delta$ accuracy & Size MB \\
+\midrule
+Full INT8 (run 1)                 & $-1.38$ [$-1.56$, $-1.19$] & 4.78 & $-3.14$ [$-4.11$, $-2.16$] & $-7.12$ [$-9.12$, $-5.15$] & 4.77 \\
+INT8, uint8 weights               & $-1.53$ [$-1.72$, $-1.34$] & 4.80 & $-2.16$ [$-3.03$, $-1.48$] & $-5.10$ [$-6.95$, $-3.28$] & 4.79 \\
+16-bit activations everywhere     & $-0.10$ [$-0.15$, $-0.06$] & 4.79 & $-0.35$ [$-0.70$, $-0.04$] & $-1.58$ [$-2.51$, $-0.57$] & 4.78 \\
+Selected blocks in FP32           & $-0.53$ [$-0.64$, $-0.41$] & 5.86 & $\mathbf{-0.35}$ [$-0.72$, $-0.04$] & $\mathbf{-1.01}$ [$-2.27$, $+0.25$] & \textbf{4.77} \\
+Selected blocks, 16-bit act.      & $\mathbf{-0.21}$ [$-0.28$, $-0.12$] & \textbf{4.79} & $-0.74$ [$-1.10$, $-0.36$] & $-1.25$ [$-2.55$, $-0.04$] & 4.78 \\
+\bottomrule
+\end{tabular}
+\caption{Change vs FP32 on the test split in points, paired 95\% CI. FP32: 17.7~MB. Bold: best model per dataset.}
+\end{table}
+\vspace{-8pt}
+\keyresult{The INT8 loss is caused by 8-bit activations in the first layers of the image backbone. Keeping only
+4 (CheXpert) or 3 (ISIC) blocks at higher precision reduces the AUC loss from $1.38$ to $0.21$ pts and from $3.14$
+to $0.35$ pts, i.e.\ 85--89\% of the loss is recovered. ISIC accuracy improves from $-7.1$ to $-1.0$ pts (no longer
+significant). Both models stay at 4.8~MB, 3.7$\times$ smaller than FP32.}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.80\linewidth]{fig_ptq_fix.png}
+\vspace{-4pt}
+\caption{Left: INT8 error removed by keeping one block in FP32 (red: selected blocks). Middle: one operation family
+at higher precision. Right: test AUC change vs number of blocks kept in FP32 (blue, with size), the selected blocks
+with 16-bit activations (green) and 16-bit activations everywhere (dashed).}
+\end{figure}
+\vspace{-10pt}
+
+\section{Observations (run 2)}
+\begin{itemize}
+  \item \textbf{The activations are the problem, not the weights.} 16-bit activations alone remove 93\% / 89\% of
+    the AUC loss with INT8 weights unchanged; uint8 weights do not help.
+  \item \textbf{The first layer dominates.} The stem convolution alone removes 31\% (CheXpert) and 18\% (ISIC) of
+    the output error. ISIC also depends on the next two blocks (B1.0: 10\%, B0.0: 5\%), consistent with the fine
+    colour and texture detail of dermoscopy images. Most other blocks contribute less than 4\%.
+  \item \textbf{Depthwise convolutions in FP32 increase the error} ($-45\%$ / $-55\%$), most likely because their
+    pre-activation outputs are then quantized separately; precision is best raised per block.
+  \item \textbf{Not fixed:} ISIC balanced accuracy is still $5.5$ pts lower [$-10.1$, $-2.0$]; the rare classes
+    recover only with 16-bit activations everywhere ($-1.1$ pts, n.s.). No speed-up (Intel Xeon, no VNNI, 1 thread):
+    FP32 12.1~ms, INT8 14.5~ms, selected 13.1~ms (ISIC) and 20.1~ms (CheXpert; 16-bit layers run in FP32).
+  \item \textbf{Next step:} conformal prediction (Phase 3) on the calib split for the FP32 and selected INT8 models
+    (logits already saved), testing whether the coverage guarantee holds after quantization.
+\end{itemize}
+
+\end{document}
